@@ -3,11 +3,9 @@
 
 # PostgreSQL 17 + pg_auto_failover 2.2
 # Cluster Health Check
-#
-# Run as the postgres operating system user.
-# Requires PGDATA and pg_autoctl configuration.
 
 set -u
+umask 077
 
 DB_HOST="${PGHOST:-localhost}"
 DB_PORT="${PGPORT:-5432}"
@@ -15,38 +13,31 @@ DB_USER="${PGUSER:-postgres}"
 DB_NAME="${PGDATABASE:-postgres}"
 PG_AUTOCTL="${PG_AUTOCTL:-pg_autoctl}"
 
-LOG_DIR="${HEALTHCHECK_LOG_DIR:-${HOME:-/var/lib/pgsql}/logs/pg_auto_failover}"
+LOG_DIR="${LOG_DIR:-$HOME/logs/pg_auto_failover}"
 DATE=$(date '+%Y-%m-%d')
+TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
 LOG_FILE="${LOG_DIR}/health_check_${DATE}.log"
 
 ERRORS=0
 
-PSQL=(
-    psql -X -v ON_ERROR_STOP=1
-    -h "$DB_HOST"
-    -p "$DB_PORT"
-    -U "$DB_USER"
-    -d "$DB_NAME"
-)
-
 # Create log directory
-if ! mkdir -p "$LOG_DIR" || [ ! -w "$LOG_DIR" ]; then
-    echo "CRITICAL: Cannot create or write to log directory: $LOG_DIR" >&2
-    exit 10
+if ! mkdir -p "$LOG_DIR"; then
+    echo "CRITICAL: Cannot create log directory: $LOG_DIR"
+    exit 5
 fi
 
-# Send output to console and timestamped log
-exec > >(
-    while IFS= read -r line || [[ -n "$line" ]]; do
-        printf '[%s] %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$line" |
-            tee -a "$LOG_FILE"
-    done
-) 2>&1
+# Send output to console and log file
+exec > >(tee -a "$LOG_FILE") 2>&1
 
-echo "=========================================="
+PSQL=(psql -X -v ON_ERROR_STOP=1
+      -h "$DB_HOST" -p "$DB_PORT"
+      -U "$DB_USER" -d "$DB_NAME")
+
+echo
+echo "================================================"
 echo " PostgreSQL / pg_auto_failover Health Check"
-echo "=========================================="
-echo "Execution started: $(date '+%Y-%m-%d %H:%M:%S')"
+echo "================================================"
+echo "Execution time: $TIMESTAMP"
 echo "Host: $(hostname)"
 echo "Log file: $LOG_FILE"
 
@@ -54,7 +45,7 @@ echo "Log file: $LOG_FILE"
 echo
 echo "[1] PostgreSQL availability"
 
-if ! pg_isready -h "$DB_HOST" -p "$DB_PORT" -d "$DB_NAME" -q; then
+if ! pg_isready -h "$DB_HOST" -p "$DB_PORT" -q; then
     echo "CRITICAL: PostgreSQL is unavailable"
     exit 1
 fi
@@ -72,7 +63,7 @@ if ! ROLE=$("${PSQL[@]}" -Atc \
     exit 2
 fi
 
-echo "Role: $ROLE"
+echo "Database role: $ROLE"
 
 # 3. Local pg_auto_failover state
 echo
@@ -80,21 +71,21 @@ echo "[3] Local pg_auto_failover state"
 
 if ! command -v "$PG_AUTOCTL" >/dev/null 2>&1; then
     echo "CRITICAL: pg_autoctl executable not found"
-    exit 3
-fi
-
-if ! "$PG_AUTOCTL" show state --local; then
-    echo "CRITICAL: Unable to retrieve local pg_auto_failover state"
     ERRORS=$((ERRORS + 1))
-fi
+else
+    if ! "$PG_AUTOCTL" show state --local; then
+        echo "ERROR: Unable to retrieve local state"
+        ERRORS=$((ERRORS + 1))
+    fi
 
-# 4. Monitor cluster state
-echo
-echo "[4] Monitor cluster state"
+    # 4. Monitor cluster state
+    echo
+    echo "[4] Monitor cluster state"
 
-if ! "$PG_AUTOCTL" show state; then
-    echo "CRITICAL: Unable to retrieve cluster state from monitor"
-    ERRORS=$((ERRORS + 1))
+    if ! "$PG_AUTOCTL" show state; then
+        echo "ERROR: Unable to retrieve Monitor state"
+        ERRORS=$((ERRORS + 1))
+    fi
 fi
 
 # 5. Replication status
@@ -114,7 +105,7 @@ if [ "$ROLE" = "PRIMARY" ]; then
                replay_lsn
         FROM pg_stat_replication;
     "; then
-        echo "CRITICAL: Unable to retrieve replication information"
+        echo "ERROR: Unable to retrieve replication information"
         ERRORS=$((ERRORS + 1))
     fi
 
@@ -129,25 +120,28 @@ elif [ "$ROLE" = "STANDBY" ]; then
                latest_end_time
         FROM pg_stat_wal_receiver;
     "; then
-        echo "CRITICAL: Unable to retrieve WAL receiver information"
+        echo "ERROR: Unable to retrieve WAL receiver information"
         ERRORS=$((ERRORS + 1))
     fi
-
-else
-    echo "CRITICAL: Unexpected PostgreSQL role: $ROLE"
-    ERRORS=$((ERRORS + 1))
 fi
 
 # 6. Final result
 echo
-echo "=========================================="
-echo "Execution finished: $(date '+%Y-%m-%d %H:%M:%S')"
+echo "================================================"
 
 if [ "$ERRORS" -eq 0 ]; then
     echo "RESULT: No command execution errors detected"
-    exit 0
+    echo "Health check completed successfully"
+    EXIT_CODE=0
 else
-    echo "RESULT: Health check completed with errors: $ERRORS"
-    exit 4
+    echo "RESULT: Health check completed with errors"
+    echo "Number of errors: $ERRORS"
+    EXIT_CODE=4
 fi
+
+echo "Finished: $(date '+%Y-%m-%d %H:%M:%S')"
+echo "================================================"
+
+exit "$EXIT_CODE"
+
 

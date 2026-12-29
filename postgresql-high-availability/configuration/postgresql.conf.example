@@ -1,0 +1,40 @@
+# PostgreSQL 17 - Example Configuration
+# Laboratory configuration for pg_auto_failover
+# Values are illustrative and must be adapted to the available resources.
+
+# CONNECTIONS
+listen_addresses = '*'
+port = 5432
+max_connections = 200
+
+# MEMORY
+shared_buffers = 2GB
+effective_cache_size = 6GB
+work_mem = 16MB
+maintenance_work_mem = 512MB
+
+# WRITE-AHEAD LOG
+wal_level = replica
+max_wal_senders = 10
+max_replication_slots = 10
+wal_keep_size = 512MB
+
+# REPLICATION
+hot_standby = on
+
+# LOGGING
+logging_collector = on
+log_directory = 'log'
+log_filename = 'postgresql-%Y-%m-%d_%H%M%S.log'
+log_min_duration_statement = 1000
+log_checkpoints = on
+log_connections = on
+log_disconnections = on
+
+# MONITORING
+track_activities = on
+track_counts = on
+track_io_timing = on
+
+# SECURITY
+password_encryption = 'scram-sha-256'
